@@ -12,6 +12,7 @@
 @if (Model.Aviso != null) { <div class="card aviso">@Model.Aviso</div> }
 @foreach (var a in Model.AvisosConflito) { <div class="card erro-caixa">@a</div> }
 @foreach (var a in Model.AvisosRegras) { <div class="card aviso">@a</div> }
+<p class="suave no-print">Marque <strong>fixa</strong> nas aulas que o gerador automático não pode mexer (ele preenche só o resto da grade).</p>
 
 @if (Model.Horarios.Count(h => !h.Intervalo) == 0)
 {
@@ -50,6 +51,7 @@ else
                                         <option value="@disc.Id" selected="@(sel == disc.Id.ToString())">@disc.Nome</option>
                                     }
                                 </select>
+                                <label class="fixa"><input type="checkbox" name="Fixa[@k]" value="1" checked="@(Model.Fixa.GetValueOrDefault(k) == "1")" /> fixa</label>
                                 @if (Model.Erros.TryGetValue(k, out var e)) { <small class="erro">@e</small> }
                             </td>
                         }

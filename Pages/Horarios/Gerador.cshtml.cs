@@ -21,7 +21,7 @@ public class GeradorModel : PageModel
     [TempData] public string? Aviso { get; set; }
     public string? Erro { get; set; }
 
-    public record Linha(Data.Turma Turma, int Horarios, int Carga, int NaGrade);
+    public record Linha(Data.Turma Turma, int Horarios, int Carga, int NaGrade, int Fixas);
     public List<Linha> Linhas { get; set; } = new();
 
     public record Falta(string Disciplina, int Faltam, string Motivo);
@@ -55,9 +55,11 @@ public class GeradorModel : PageModel
             .Select(g => new { g.Key, N = g.Sum(x => x.AulasSemanais) }).ToDictionaryAsync(x => x.Key, x => x.N);
         var grade = await _db.Grade.AsNoTracking().Where(g => ids.Contains(g.TurmaId)).GroupBy(g => g.TurmaId)
             .Select(g => new { g.Key, N = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.N);
+        var fixas = await _db.Grade.AsNoTracking().Where(g => g.Fixa && ids.Contains(g.TurmaId)).GroupBy(g => g.TurmaId)
+            .Select(g => new { g.Key, N = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.N);
         var slots = await _db.HorariosAula.AsNoTracking().Where(h => !h.Intervalo).GroupBy(h => h.Turno)
             .Select(g => new { g.Key, N = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.N);
-        Linhas = turmas.Select(t => new Linha(t, slots.GetValueOrDefault(t.Turno!.Value) * 5, cargas.GetValueOrDefault(t.Id), grade.GetValueOrDefault(t.Id))).ToList();
+        Linhas = turmas.Select(t => new Linha(t, slots.GetValueOrDefault(t.Turno!.Value) * 5, cargas.GetValueOrDefault(t.Id), grade.GetValueOrDefault(t.Id), fixas.GetValueOrDefault(t.Id))).ToList();
         Seguidas ??= RegrasHorario.MaxSeguidas.ToString();
         PorDia ??= RegrasHorario.MaxPorDia.ToString();
     }
@@ -115,7 +117,10 @@ public class GeradorModel : PageModel
             var pv = new PreviaTurma { Turma = t, Colocadas = doTurma.Count, Pedidas = ctx.Entrada.Pedidos.Where(p => p.TurmaId == t.Id).Sum(p => p.Carga) };
             pv.Grade.Horarios = ctx.HorariosPorTurno.GetValueOrDefault(t.Turno!.Value) ?? new();
             foreach (var a in doTurma)
-                pv.Grade.Celulas[(a.Dia, a.SlotId)] = new[] { ctx.Disciplinas.GetValueOrDefault(a.DisciplinaId) ?? "?", NomeProf(a.ProfessorId) };
+            {
+                bool fixa = ctx.Entrada.Fixas.Any(f => f.TurmaId == a.TurmaId && f.Dia == a.Dia && f.SlotId == a.SlotId && f.DisciplinaId == a.DisciplinaId);
+                pv.Grade.Celulas[(a.Dia, a.SlotId)] = new[] { ctx.Disciplinas.GetValueOrDefault(a.DisciplinaId) ?? "?", NomeProf(a.ProfessorId) + (fixa ? " · fixa" : "") };
+            }
             foreach (var n in res.NaoColocadas.Where(n => n.TurmaId == t.Id))
                 pv.Faltas.Add(new Falta(ctx.Disciplinas.GetValueOrDefault(n.DisciplinaId) ?? "?", n.Faltam, n.Motivo));
             foreach (var l in res.Lacunas.Where(l => l.TurmaId == t.Id)) pv.DiasComLacuna.Add(l.Dia);
@@ -150,13 +155,18 @@ public class GeradorModel : PageModel
 
         var ids = plano.Keys.ToList();
         var antigas = await _db.Grade.Where(g => ids.Contains(g.TurmaId)).ToListAsync();
+        var travadas = antigas.Where(g => g.Fixa).Select(g => (g.TurmaId, g.DiaSemana, g.HorarioAulaId, g.DisciplinaId)).ToHashSet();   // continuam travadas
         _db.Grade.RemoveRange(antigas);
         foreach (var (turmaId, aulas) in plano)
-            _db.Grade.AddRange(aulas.Select(a => new AulaGrade { TurmaId = turmaId, DiaSemana = a.Dia, HorarioAulaId = a.SlotId, DisciplinaId = a.DisciplinaId }));
+            _db.Grade.AddRange(aulas.Select(a => new AulaGrade
+            {
+                TurmaId = turmaId, DiaSemana = a.Dia, HorarioAulaId = a.SlotId, DisciplinaId = a.DisciplinaId,
+                Fixa = travadas.Contains((turmaId, a.Dia, a.SlotId, a.DisciplinaId)),
+            }));
         int novas = plano.Values.Sum(l => l.Count);
-        _db.Registrar(User, Auditoria.Horarios, $"Gerador automático ({Ano}): {novas} aulas em {plano.Count} turma(s), substituindo {antigas.Count} aulas da grade anterior");
+        _db.Registrar(User, Auditoria.Horarios, $"Gerador automático ({Ano}): {novas} aulas em {plano.Count} turma(s) ({travadas.Count} fixa(s) mantida(s)), substituindo {antigas.Count} aulas da grade anterior");
         await _db.SaveChangesAsync();
-        Aviso = $"Sugestão aplicada: {novas} aulas em {plano.Count} turma(s). Confira e ajuste na grade de cada turma, se precisar.";
+        Aviso = $"Sugestão aplicada: {novas} aulas em {plano.Count} turma(s)" + (travadas.Count > 0 ? $", com {travadas.Count} aula(s) fixa(s) mantida(s)" : "") + ". Confira e ajuste na grade de cada turma, se precisar.";
         return RedirectToPage(new { ano = Ano });
     }
 }

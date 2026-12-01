@@ -20,6 +20,7 @@
         <li>Os horários marcados como <strong>indisponíveis</strong> do professor ficam livres (<a asp-page="Index">Horários › Por professor › Disponibilidade</a>).</li>
         <li>Limite de <strong>aulas seguidas</strong> do professor (o intervalo quebra a sequência) e de aulas da mesma disciplina no dia. Duas aulas no mesmo dia ficam coladas (aula dupla).</li>
         <li>A turma <strong>não fica com lacunas</strong>: cada dia começa no 1º horário e não tem horário vago entre duas aulas (se a carga é menor que os horários, o vazio fica no fim do dia).</li>
+        <li><strong>Aulas fixas</strong>: as aulas marcadas como "fixa" na grade da turma não saem do lugar. O gerador conta elas na carga da disciplina e preenche só o resto. Dia com aula fixa pode ficar com horário vago (a regra de "sem lacuna" não vale nele).</li>
         <li>Sem professor definido para a disciplina, a aula é colocada sem conferir conflito.</li>
     </ul>
     <form method="post" asp-page-handler="Regras" novalidate class="form-linha">
@@ -57,7 +58,7 @@
                         <td>@l.Turma.Turno!.Value.Nome()</td>
                         <td>@(l.Carga > 0 ? l.Carga.ToString() : "não definidas")</td>
                         <td>@(l.Horarios > 0 ? l.Horarios.ToString() : "sem horários de aula")</td>
-                        <td>@(l.NaGrade > 0 ? l.NaGrade + " aulas (será substituída se aplicar)" : "vazia")</td>
+                        <td>@(l.NaGrade > 0 ? l.NaGrade + " aulas" + (l.Fixas > 0 ? $" ({l.Fixas} fixa(s), mantida(s))" : "") + " (o resto será substituído se aplicar)" : "vazia")</td>
                     </tr>
                 }
                 </tbody>
@@ -89,7 +90,7 @@
     <form method="post" asp-page-handler="Aplicar" novalidate class="rodape-form">
         <input type="hidden" name="Ano" value="@Model.Ano" />
         @foreach (var pv in Model.Previa) { <input type="hidden" name="Plano[@pv.Turma.Id]" value="@Model.Plano[pv.Turma.Id]" /> }
-        <button class="btn">Aplicar sugestão (substitui a grade das turmas acima)</button>
+        <button class="btn">Aplicar sugestão (substitui a grade das turmas acima, menos as aulas fixas)</button>
     </form>
     <form method="post" asp-page-handler="Gerar" novalidate class="rodape-form">
         <input type="hidden" name="Ano" value="@Model.Ano" />

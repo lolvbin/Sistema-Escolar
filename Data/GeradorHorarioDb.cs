@@ -48,6 +48,12 @@ public static class GeradorHorarioDb
         foreach (var td in tds.Where(x => x.AulasSemanais > 0 && c.Turmas.Any(t => t.Id == x.TurmaId)))
             e.Pedidos.Add(new PedidoAula(td.TurmaId, td.DisciplinaId, td.ProfessorId, td.AulasSemanais));
 
+        // Aulas travadas (AulaGrade.Fixa) das turmas da geração: ficam onde estão, o gerador preenche o resto
+        var idsGeracao = c.Turmas.Select(t => t.Id).ToList();
+        var travadas = await db.Grade.AsNoTracking().Where(g => g.Fixa && idsGeracao.Contains(g.TurmaId)).ToListAsync();
+        foreach (var g in travadas)
+            e.Fixas.Add(new AulaProposta(g.TurmaId, g.DiaSemana, g.HorarioAulaId, g.DisciplinaId, c.ProfessorDe.GetValueOrDefault((g.TurmaId, g.DisciplinaId))));
+
         var profs = tds.Where(x => x.ProfessorId != null).Select(x => x.ProfessorId!.Value).Distinct().ToList();
         foreach (var i in await db.Indisponibilidades.AsNoTracking().Where(x => profs.Contains(x.ProfessorId)).ToListAsync())
             e.Indisponiveis.Add((i.ProfessorId, i.DiaSemana, i.HorarioAulaId));
@@ -80,6 +86,14 @@ public static class GeradorHorarioDb
                 aulas.Add(new AulaProposta(t.Id, dia, slot, disc, prof));
             }
         }
+        if (erros.Count > 0) return erros.Distinct().ToList();
+        // As aulas travadas têm que continuar exatamente onde estão
+        foreach (var f in c.Entrada.Fixas)
+            if (!aulas.Any(a => a.TurmaId == f.TurmaId && a.Dia == f.Dia && a.SlotId == f.SlotId && a.DisciplinaId == f.DisciplinaId))
+            {
+                var t = turmas.FirstOrDefault(x => x.Id == f.TurmaId);
+                erros.Add($"Uma aula fixa da turma {t?.Nome} não está na sugestão (a grade mudou depois de gerar)");
+            }
         if (erros.Count > 0) return erros.Distinct().ToList();
         var v = GeradorHorario.Verificar(aulas, c.Entrada.Slots, c.Entrada.Indisponiveis, c.Entrada.Ocupados, c.Entrada.MaxSeguidas, c.Entrada.MaxPorDia);
         if (v.Count > 0) erros.Add($"{v.Count} problema(s) com os dados de agora (professor, indisponibilidade ou limites mudaram depois da geração)");

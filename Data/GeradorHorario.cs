@@ -35,6 +35,8 @@ public class EntradaGerador
     public List<PedidoAula> Pedidos { get; set; } = new();
     public HashSet<(int Prof, int Dia, int Slot)> Indisponiveis { get; set; } = new();
     public HashSet<(int Prof, int Dia, int Slot)> Ocupados { get; set; } = new();    // turmas fora da geração (ficam como estão)
+    /// <summary>Aulas travadas pelo coordenador: já estão na grade e o gerador só preenche o resto. Contam na carga da disciplina.</summary>
+    public List<AulaProposta> Fixas { get; set; } = new();
     public int MaxSeguidas { get; set; } = 3;
     public int MaxPorDia { get; set; } = 2;
     public int Semente { get; set; } = 1;
@@ -80,8 +82,9 @@ public static class GeradorHorario
 
     public static ResultadoGerador Gerar(EntradaGerador e) => new Busca(e).Executar();
 
-    /// <summary>Lacunas: dias da turma em que a grade não começa no 1º horário ou tem horário vago entre duas aulas. (O intervalo não conta como horário.)</summary>
-    public static List<(int TurmaId, int Dia)> Lacunas(IEnumerable<AulaProposta> aulas, IReadOnlyCollection<SlotAula> slots)
+    /// <summary>Lacunas: dias da turma em que a grade não começa no 1º horário ou tem horário vago entre duas aulas. (O intervalo não conta como horário.)
+    /// Dias com aula fixa (<paramref name="diasComFixa"/>) ficam de fora: o horário vago pode ter sido escolhido pelo coordenador.</summary>
+    public static List<(int TurmaId, int Dia)> Lacunas(IEnumerable<AulaProposta> aulas, IReadOnlyCollection<SlotAula> slots, IReadOnlySet<(int TurmaId, int Dia)>? diasComFixa = null)
     {
         var porSlot = slots.ToDictionary(s => s.Id);
         var r = new List<(int, int)>();
@@ -89,7 +92,7 @@ public static class GeradorHorario
         {
             var turno = porSlot[tg.First().SlotId].Turno;
             var pos = slots.Where(s => s.Turno == turno).OrderBy(s => s.Ordem).Select((s, i) => (s.Id, i)).ToDictionary(x => x.Id, x => x.i);
-            foreach (var dg in tg.Where(a => pos.ContainsKey(a.SlotId)).GroupBy(a => a.Dia))
+            foreach (var dg in tg.Where(a => pos.ContainsKey(a.SlotId) && diasComFixa?.Contains((tg.Key, a.Dia)) != true).GroupBy(a => a.Dia))
             {
                 var usados = dg.Select(a => pos[a.SlotId]).Distinct().ToList();
                 if (usados.Max() + 1 != usados.Count) r.Add((tg.Key, dg.Key));
@@ -171,6 +174,8 @@ public static class GeradorHorario
         public int Id, N, TurnoInt;
         public int[] SlotIds = Array.Empty<int>(), SlotDenso = Array.Empty<int>(), Ordem = Array.Empty<int>();
         public int[] Grade = Array.Empty<int>();          // dia * N + pos → disciplina (0 = vazio)
+        public bool[] Fixa = Array.Empty<bool>();         // dia * N + pos → aula travada (não se move)
+        public bool[] DiaFixo = new bool[Dias];           // dia com alguma aula travada: a regra de "sem lacuna" não vale nele
         public int[] CargaDia = new int[Dias];
     }
 
@@ -193,6 +198,7 @@ public static class GeradorHorario
         readonly List<Grupo> Gs = new();
         readonly List<NaoColocada> semHorario = new();
         readonly List<ProblemaGerador> problemasIniciais = new();
+        readonly List<(int g, int cell)> pins = new();   // aulas travadas (grupo, casa): entram prontas em toda busca e nunca saem
         int S, P, NT;
         bool[] indis = Array.Empty<bool>();
         long[] mascara = Array.Empty<long>();
@@ -217,35 +223,58 @@ public static class GeradorHorario
             int Prof(int id) { if (!profDenso.TryGetValue(id, out var i)) profDenso[id] = i = profDenso.Count; return i; }
 
             // Turmas e grupos (uma disciplina de uma turma = um grupo com N aulas). Pedidos repetidos somam.
-            foreach (var pg in e.Pedidos.Where(p => p.Carga > 0).GroupBy(p => (p.TurmaId, p.DisciplinaId)))
+            // Pedidos agrupados por turma+disciplina. Disciplina que só tem aula travada também vira grupo; a carga nunca fica abaixo das travadas.
+            var pedidosAg = e.Pedidos.Where(p => p.Carga > 0).GroupBy(p => (p.TurmaId, p.DisciplinaId))
+                .Select(pg => (Chave: pg.Key, Prof: pg.First().ProfessorId, Carga: pg.Sum(p => p.Carga))).ToList();
+            foreach (var fg in e.Fixas.GroupBy(f => (f.TurmaId, f.DisciplinaId)))
             {
-                var primeiro = pg.First();
-                int carga = pg.Sum(p => p.Carga);
-                if (!e.SlotsDaTurma.TryGetValue(primeiro.TurmaId, out var slotsT) || slotsT.Count(slotPorId.ContainsKey) == 0)
+                int n = fg.Count(), i = pedidosAg.FindIndex(x => x.Chave == fg.Key);
+                if (i < 0) pedidosAg.Add((fg.Key, fg.First().ProfessorId, n));
+                else if (pedidosAg[i].Carga < n) pedidosAg[i] = (pedidosAg[i].Chave, pedidosAg[i].Prof, n);
+            }
+            foreach (var pd in pedidosAg)
+            {
+                var (turmaId, disciplinaId) = pd.Chave;
+                if (!e.SlotsDaTurma.TryGetValue(turmaId, out var slotsT) || slotsT.Count(slotPorId.ContainsKey) == 0)
                 {
-                    semHorario.Add(new NaoColocada(primeiro.TurmaId, primeiro.DisciplinaId, carga, "o turno da turma não tem horários de aula cadastrados"));
+                    semHorario.Add(new NaoColocada(turmaId, disciplinaId, pd.Carga, "o turno da turma não tem horários de aula cadastrados"));
                     continue;
                 }
-                var t = Ts.FirstOrDefault(x => x.Id == primeiro.TurmaId);
+                var t = Ts.FirstOrDefault(x => x.Id == turmaId);
                 if (t == null)
                 {
                     var ids = slotsT.Where(slotPorId.ContainsKey).ToArray();
                     t = new TurmaEst
                     {
-                        Id = primeiro.TurmaId, N = ids.Length, SlotIds = ids,
+                        Id = turmaId, N = ids.Length, SlotIds = ids,
                         SlotDenso = ids.Select(i => slotDenso[i]).ToArray(), Ordem = ids.Select(i => slotPorId[i].Ordem).ToArray(),
                         TurnoInt = (int)slotPorId[ids[0]].Turno,
                     };
                     t.Grade = new int[Dias * t.N];
+                    t.Fixa = new bool[Dias * t.N];
                     Ts.Add(t);
                 }
                 Gs.Add(new Grupo
                 {
-                    T = Ts.IndexOf(t), TurmaId = primeiro.TurmaId, DisciplinaId = primeiro.DisciplinaId, ProfessorId = primeiro.ProfessorId,
-                    Prof = primeiro.ProfessorId is int pid ? Prof(pid) : -1, Carga = carga, Falta = carga,
+                    T = Ts.IndexOf(t), TurmaId = turmaId, DisciplinaId = disciplinaId, ProfessorId = pd.Prof,
+                    Prof = pd.Prof is int pid ? Prof(pid) : -1, Carga = pd.Carga, Falta = pd.Carga,
                 });
             }
-            // Turma com mais aulas previstas do que horários: corta o excesso das disciplinas de maior carga e avisa
+            // Aulas travadas → casas da grade (as que não encaixam no turno ou repetem a casa são ignoradas)
+            foreach (var f in e.Fixas)
+            {
+                var ti = Ts.FindIndex(x => x.Id == f.TurmaId);
+                if (ti < 0 || f.Dia < 1 || f.Dia > Dias) continue;
+                var tf = Ts[ti];
+                int pos = Array.IndexOf(tf.SlotIds, f.SlotId);
+                if (pos < 0) continue;
+                int cell = (f.Dia - 1) * tf.N + pos;
+                int gi = Gs.FindIndex(x => x.T == ti && x.DisciplinaId == f.DisciplinaId);
+                if (gi < 0 || tf.Fixa[cell]) continue;
+                tf.Fixa[cell] = true; tf.DiaFixo[f.Dia - 1] = true;
+                pins.Add((gi, cell));
+            }
+            // Turma com mais aulas previstas do que horários: corta o excesso das disciplinas de maior carga e avisa (nunca abaixo das travadas)
             foreach (var tg in Gs.GroupBy(g => g.T))
             {
                 var t = Ts[tg.Key];
@@ -255,7 +284,8 @@ public static class GeradorHorario
                 var cortes = new Dictionary<Grupo, int>();
                 for (int corte = 0; corte < excesso; corte++)
                 {
-                    var g = tg.OrderByDescending(x => x.Carga).ThenByDescending(x => x.DisciplinaId).First();
+                    var g = tg.Where(x => x.Carga > pins.Count(p => p.g == Gs.IndexOf(x))).OrderByDescending(x => x.Carga).ThenByDescending(x => x.DisciplinaId).FirstOrDefault();
+                    if (g == null) break;
                     g.Carga--; g.Falta--; cortes[g] = cortes.GetValueOrDefault(g) + 1;
                 }
                 foreach (var (g, q) in cortes)
@@ -272,7 +302,8 @@ public static class GeradorHorario
             ordemGrupos = Enumerable.Range(0, Gs.Count).ToArray();
         }
 
-        void Reiniciar()
+        /// <summary>Volta ao começo: só o que está fixo fora da geração e, se pedido, as aulas travadas (que não vão para a pilha, então nunca são desfeitas).</summary>
+        void Reiniciar(bool comFixas = true)
         {
             foreach (var t in Ts) { Array.Clear(t.Grade); Array.Clear(t.CargaDia); }
             foreach (var g in Gs) { g.Falta = g.Carga; g.Ultimo = -1; Array.Clear(g.PorDia); Array.Clear(g.Ordens); }
@@ -282,6 +313,15 @@ public static class GeradorHorario
                     mascara[(profDenso[p] * Dias + d - 1) * NT + (int)si.Turno] |= 1L << si.Ordem;
             pilha.Clear();
             skipped = 0;
+            if (!comFixas) return;
+            foreach (var (gi, cell) in pins)
+            {
+                var g = Gs[gi]; var t = Ts[g.T];
+                int dia = cell / t.N, ord = t.Ordem[cell % t.N];
+                t.Grade[cell] = g.DisciplinaId; t.CargaDia[dia]++;
+                g.Falta--; g.PorDia[dia]++; g.Ordens[dia] |= 1L << ord;
+                if (g.Prof >= 0) mascara[(g.Prof * Dias + dia) * NT + t.TurnoInt] |= 1L << ord;
+            }
         }
 
         static int Corrida(long m, int ord)
@@ -362,6 +402,7 @@ public static class GeradorHorario
 
         static int BuracosDoDia(TurmaEst t, int d)
         {
+            if (t.DiaFixo[d]) return 0;   // dia com aula travada: o vazio pode ser escolha do coordenador
             int max = -1, n = 0;
             for (int p = 0; p < t.N; p++) if (t.Grade[d * t.N + p] != 0) { max = p; n++; }
             return max < 0 ? 0 : max + 1 - n;
@@ -404,7 +445,7 @@ public static class GeradorHorario
                         if (h % t.N > ultimo) continue;
                         for (int c = 0; c < t.N * Dias && !mudou; c++)
                         {
-                            if (t.Grade[c] == 0 || c == h) continue;
+                            if (t.Grade[c] == 0 || c == h || t.Fixa[c]) continue;   // aula travada não se move
                             var g = GrupoDe(t, t.Grade[c]);
                             Tira(g, c);
                             if (Checar(g, h, true) == Causa.Livre)
@@ -560,6 +601,7 @@ public static class GeradorHorario
 
         int Buracos(int t, int dia)
         {
+            if (Ts[t].DiaFixo[dia]) return 0;
             long m = tmask[t][dia];
             if (m == 0) return 0;
             return 64 - BitOperations.LeadingZeroCount((ulong)m) - BitOperations.PopCount((ulong)m);
@@ -609,7 +651,7 @@ public static class GeradorHorario
         bool Recozer(int rodada, (int g, int cell)[] inicial)
         {
             var rnd = new Random(unchecked(E.Semente * 31 + rodada * 7727 + 13));
-            Reiniciar();   // zera e carrega o que está fixo (mascara)
+            Reiniciar(false);   // zera e carrega o que está fixo fora da geração (mascara); as aulas travadas entram abaixo, contadas pelo Por
             cnt = new int[P * Dias * NT * 64];
             foreach (var (p, d, sl) in E.Ocupados)
                 if (d >= 1 && d <= Dias && slotPorId.TryGetValue(sl, out var si)) cnt[((((profDenso[p] * Dias + d - 1) * NT + (int)si.Turno)) << 6) + si.Ordem]++;
@@ -619,6 +661,7 @@ public static class GeradorHorario
             foreach (var g in Gs) { g.Falta = g.Carga; Array.Clear(g.PorDia); Array.Clear(g.Ordens); }
 
             var faltam = Gs.Select(g => g.Carga).ToArray();
+            foreach (var (gi, cell) in pins) { Por(Gs[gi].T, cell, gi); faltam[gi]--; }
             foreach (var (gi, cell) in inicial) { Por(Gs[gi].T, cell, gi); faltam[gi]--; }
             // o resto das aulas vai para casas vazias ao acaso
             for (int ti = 0; ti < Ts.Count; ti++)
@@ -644,7 +687,7 @@ public static class GeradorHorario
                 while (pick >= Ts[ti].N * Dias) { pick -= Ts[ti].N * Dias; ti++; }
                 int n = Ts[ti].N * Dias;
                 int a = pick, b = rnd.Next(n);
-                if (a == b) continue;
+                if (a == b || Ts[ti].Fixa[a] || Ts[ti].Fixa[b]) continue;   // aula travada não troca de lugar
                 int ga = cel[ti][a], gb = cel[ti][b];
                 if (ga == gb) continue;
                 int c0 = hard * 10 + soft, h0 = hard;
@@ -694,7 +737,7 @@ public static class GeradorHorario
             }
 
             // a busca exata não fechou a grade: tenta a busca local (só se couber em número de horários)
-            int totalCarga = Gs.Sum(g => g.Carga);
+            int totalCarga = Gs.Sum(g => g.Carga) - pins.Count;   // só o que a busca coloca (as travadas já estão na grade)
             bool cabe = Gs.GroupBy(g => g.T).All(tg => tg.Sum(g => g.Carga) <= Ts[tg.Key].N * Dias);
             if (!perfeito && cabe && (abortou || bestSkipped > 0) && E.Recozimentos > 0)
             {
@@ -726,7 +769,9 @@ public static class GeradorHorario
                     }
             foreach (var g in Gs.Where(x => x.Falta > 0))
                 r.NaoColocadas.Add(new NaoColocada(g.TurmaId, g.DisciplinaId, g.Falta, Explicar(g)));
-            r.Lacunas.AddRange(GeradorHorario.Lacunas(r.Aulas, E.Slots));
+            var diasFixos = new HashSet<(int, int)>();
+            foreach (var t in Ts) for (int d = 0; d < Dias; d++) if (t.DiaFixo[d]) diasFixos.Add((t.Id, d + 1));
+            r.Lacunas.AddRange(GeradorHorario.Lacunas(r.Aulas, E.Slots, diasFixos));
             return r;
         }
 
@@ -759,22 +804,23 @@ public static class GeradorHorario
         void ReduzirExcessos()
         {
             var relaxados = new Dictionary<Grupo, List<int>>();
-            foreach (var g in Gs.Where(x => x.Carga > 0))
+            foreach (var g in Gs.Where(x => x.Falta > 0))   // Falta = o que ainda precisa de horário (a carga menos as aulas travadas)
             {
                 Dominio(g, out var relax);
                 relaxados[g] = relax;
                 var t = Ts[g.T];
                 var porDia = new int[Dias];
                 foreach (var c in relax) porDia[c / t.N]++;
-                int cap = porDia.Sum(n => Math.Min(n, E.MaxPorDia));
-                if (cap >= g.Carga) continue;
-                string motivo = cap >= Math.Min(E.MaxPorDia * Dias, t.N * Dias)
-                    ? $"com o limite de {E.MaxPorDia} aula(s) da disciplina por dia, só cabem {cap} por semana"
+                int cap = 0;
+                for (int d = 0; d < Dias; d++) cap += Math.Min(porDia[d], Math.Max(0, E.MaxPorDia - g.PorDia[d]));
+                if (cap >= g.Falta) continue;
+                string motivo = cap + (g.Carga - g.Falta) >= Math.Min(E.MaxPorDia * Dias, t.N * Dias)
+                    ? $"com o limite de {E.MaxPorDia} aula(s) da disciplina por dia, só cabem {cap + (g.Carga - g.Falta)} por semana"
                     : Explicar(g);
-                semHorario.Add(new NaoColocada(g.TurmaId, g.DisciplinaId, g.Carga - cap, motivo));
-                g.Carga = cap; g.Falta = cap;
+                semHorario.Add(new NaoColocada(g.TurmaId, g.DisciplinaId, g.Falta - cap, motivo));
+                g.Carga -= g.Falta - cap; g.Falta = cap;
             }
-            foreach (var pg in Gs.Where(g => g.Prof >= 0 && g.Carga > 0).GroupBy(g => g.Prof))
+            foreach (var pg in Gs.Where(g => g.Prof >= 0 && g.Falta > 0).GroupBy(g => g.Prof))
             {
                 var chaves = new HashSet<int>();
                 foreach (var g in pg)
@@ -782,11 +828,11 @@ public static class GeradorHorario
                     var t = Ts[g.T];
                     foreach (var c in relaxados[g]) chaves.Add((c / t.N) * S + t.SlotDenso[c % t.N]);
                 }
-                int excesso = pg.Sum(g => g.Carga) - chaves.Count;
+                int excesso = pg.Sum(g => g.Falta) - chaves.Count;
                 var cortes = new Dictionary<Grupo, int>();
                 for (int k = 0; k < excesso; k++)
                 {
-                    var g = pg.Where(x => x.Carga > 0).OrderByDescending(x => x.Carga).ThenByDescending(x => x.TurmaId).First();
+                    var g = pg.Where(x => x.Falta > 0).OrderByDescending(x => x.Falta).ThenByDescending(x => x.TurmaId).First();
                     g.Carga--; g.Falta--; cortes[g] = cortes.GetValueOrDefault(g) + 1;
                 }
                 foreach (var (g, q) in cortes)
@@ -801,7 +847,7 @@ public static class GeradorHorario
                 l.Add(new ProblemaGerador(TipoProblema.DisciplinaExcede, g.TurmaId, g.ProfessorId, g.DisciplinaId, g.Carga, E.MaxPorDia * Dias));
             foreach (var pg in Gs.Where(g => g.Prof >= 0).GroupBy(g => g.Prof))
             {
-                int demanda = pg.Sum(g => g.Carga);
+                int demanda = pg.Sum(g => g.Falta);
                 var disp = new HashSet<(int dia, int slot)>();
                 foreach (var g in pg)
                 {

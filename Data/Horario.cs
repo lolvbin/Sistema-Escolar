@@ -21,6 +21,8 @@ public class AulaGrade
     public int DiaSemana { get; set; }        // 1 = segunda ... 5 = sexta
     public int HorarioAulaId { get; set; }
     public int DisciplinaId { get; set; }
+    /// <summary>Aula travada: o gerador automático não mexe nela (só preenche o resto da grade da turma).</summary>
+    public bool Fixa { get; set; }
 
     public Turma? Turma { get; set; }
     public HorarioAula? Horario { get; set; }

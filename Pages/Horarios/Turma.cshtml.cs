@@ -19,6 +19,7 @@ public class TurmaModel : PageModel
     // Valores dos campos: Celula["dia-horarioId"] = disciplinaId; Carga[disciplinaId] = aulas por semana
     [BindProperty] public Dictionary<string, string?> Celula { get; set; } = new();
     [BindProperty] public Dictionary<int, string?> Carga { get; set; } = new();
+    [BindProperty] public Dictionary<string, string?> Fixa { get; set; } = new();   // "dia-horarioId" = "1" quando a aula está travada para o gerador
     public Dictionary<string, string> Erros { get; set; } = new();
     public Dictionary<int, string> ErrosCarga { get; set; } = new();
     public List<string> AvisosConflito { get; set; } = new();
@@ -71,7 +72,7 @@ public class TurmaModel : PageModel
     {
         if (!await Carregar(id)) return NotFound();
         var salvas = await _db.Grade.AsNoTracking().Where(g => g.TurmaId == id).ToListAsync();
-        foreach (var g in salvas) Celula[Chave(g.DiaSemana, g.HorarioAulaId)] = g.DisciplinaId.ToString();
+        foreach (var g in salvas) { Celula[Chave(g.DiaSemana, g.HorarioAulaId)] = g.DisciplinaId.ToString(); if (g.Fixa) Fixa[Chave(g.DiaSemana, g.HorarioAulaId)] = "1"; }
         foreach (var d in Disciplinas) Carga[d.Id] = CargaSalva(d.Id) == 0 ? "" : CargaSalva(d.Id).ToString();
 
         // Conflitos que surgiram depois (por exemplo, o professor da disciplina mudou)
@@ -100,7 +101,8 @@ public class TurmaModel : PageModel
             AvisosRegras.Add($"{NomeProfessor(x.ProfessorId!.Value)} tem mais de {RegrasHorario.MaxSeguidas} aula(s) seguida(s) na {Dia(x.Dia).ToLower()}.");
         foreach (var x in v.Where(x => x.Tipo == TipoViolacao.DisciplinaDia))
             AvisosRegras.Add($"{Disciplinas.FirstOrDefault(d => d.Id == x.DisciplinaId)?.Nome ?? "Disciplina"}: mais de {RegrasHorario.MaxPorDia} aula(s) na {Dia(x.Dia).ToLower()} ou aulas separadas no mesmo dia.");
-        foreach (var l in GeradorHorario.Lacunas(aulas, slots))
+        var diasComFixa = salvas.Where(g => g.Fixa).Select(g => (id, g.DiaSemana)).ToHashSet();
+        foreach (var l in GeradorHorario.Lacunas(aulas, slots, diasComFixa))
             AvisosRegras.Add($"Lacuna na {Dia(l.Dia).ToLower()}: a turma tem horário vago antes da última aula do dia.");
     }
 
@@ -151,10 +153,15 @@ public class TurmaModel : PageModel
         // Salva: troca a grade da turma pela nova
         var antigas = await _db.Grade.Where(g => g.TurmaId == id).ToListAsync();
         _db.Grade.RemoveRange(antigas);
-        _db.Grade.AddRange(propostas.Select(p => new AulaGrade { TurmaId = id, DiaSemana = p.Dia, HorarioAulaId = p.SlotId, DisciplinaId = p.DisciplinaId }));
+        _db.Grade.AddRange(propostas.Select(p => new AulaGrade
+        {
+            TurmaId = id, DiaSemana = p.Dia, HorarioAulaId = p.SlotId, DisciplinaId = p.DisciplinaId,
+            Fixa = Fixa.GetValueOrDefault(Chave(p.Dia, p.SlotId)) == "1",
+        }));
         foreach (var td in await _db.Set<TurmaDisciplina>().Where(x => x.TurmaId == id).ToListAsync())
             td.AulasSemanais = cargas.GetValueOrDefault(td.DisciplinaId);
-        _db.Registrar(User, Auditoria.Horarios, $"Grade da turma {Turma.Nome} {Turma.AnoLetivo}: {antigas.Count} → {propostas.Count} aulas");
+        int fixas = propostas.Count(p => Fixa.GetValueOrDefault(Chave(p.Dia, p.SlotId)) == "1");
+        _db.Registrar(User, Auditoria.Horarios, $"Grade da turma {Turma.Nome} {Turma.AnoLetivo}: {antigas.Count} → {propostas.Count} aulas" + (fixas > 0 ? $" ({fixas} fixa(s))" : ""));
         await _db.SaveChangesAsync();
         Aviso = "Grade salva.";
         return RedirectToPage(new { id });

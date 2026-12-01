@@ -77,6 +77,9 @@ namespace SistemaEscolar.Migrations
                     b.Property<int>("DisciplinaId")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("Fixa")
+                        .HasColumnType("boolean");
+
                     b.HasKey("TurmaId", "DiaSemana", "HorarioAulaId");
 
                     b.HasIndex("DisciplinaId");

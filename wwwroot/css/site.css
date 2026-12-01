@@ -197,6 +197,8 @@ button.link { background: none; border: 0; padding: 0; margin-right: 10px; font:
 .grade-horario table { width: 100%; }
 .grade-horario th, .grade-horario td { vertical-align: top; }
 .grade-horario select { width: 100%; min-width: 110px; }
+.grade-horario .fixa { display: block; font-size: .8em; margin-top: 2px; opacity: .85; }
+@media print { .grade-horario .fixa { display: none; } }
 .grade-horario .intervalo td { background: rgba(128, 128, 128, .12); text-align: center; }
 .celula-erro { outline: 2px solid var(--erro, #c0392b); outline-offset: -2px; }
 .erro-caixa { border-color: var(--erro, #c0392b); color: var(--erro, #c0392b); margin-bottom: 12px; }
