@@ -81,6 +81,13 @@ public static class DadosDemo
         };
         var contaresp = db.Usuarios.FirstOrDefault(u => u.Email == "responsavel@escola.test");
         var contaluno = db.Usuarios.FirstOrDefault(u => u.Email == "aluno@escola.test");
+        // banco novo (ex.: Docker de demonstração) ainda não tem disciplinas: carrega o catálogo padrão
+        if (!db.Disciplinas.Any())
+        {
+            foreach (var (nome, series) in TabelasDisciplinas.Padrao())
+                db.Disciplinas.Add(new Disciplina { Nome = nome, Series = series.Select(s => new DisciplinaSerie { Serie = s }).ToList() });
+            db.SaveChanges();
+        }
         int idx = 0, p = 0;
         var primeiro = true;
         var criadas = new List<(Turma Turma, List<(Disciplina Disc, Professor Prof)> Atrib)>();

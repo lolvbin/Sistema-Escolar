@@ -55,6 +55,14 @@ Feito para ser **leve**: HTML renderizado no servidor, quase nenhum JavaScript (
 
 ## 🚀 Como rodar
 
+**Só quer ver funcionando?** Com o Docker instalado, um comando sobe tudo já com dados fictícios (guia em [docs/DEMO.md](docs/DEMO.md)):
+
+```bash
+docker compose -f docker-compose.demo.yml up --build
+```
+
+Depois abra http://localhost:5006 (contas de teste, senha `Escola@123`).
+
 Requisitos: [.NET 10 SDK](https://dotnet.microsoft.com/download) e um PostgreSQL. Se não tiver um, o `docker-compose.yml` sobe um:
 
 ```bash

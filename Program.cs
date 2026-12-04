@@ -95,6 +95,10 @@ using (var scope = app.Services.CreateScope())
     UsuarioSeed.Semear(db, app.Environment.IsDevelopment());
     TabelaConfiguracoes.Carregar(db);
 
+    // Modo demonstração (docker-compose.demo.yml): Escola__DemoAutomatica=true carrega os dados fictícios uma vez e segue subindo
+    if (app.Environment.IsDevelopment() && app.Configuration.GetValue("Escola:DemoAutomatica", false))
+        Console.WriteLine(DadosDemo.Executar(db, false));
+
     // Dados fictícios para prints e vídeos (só em Development): dotnet run -- --demo | --demo-limpar
     if (args.Contains("--demo") || args.Contains("--demo-limpar"))
     {
